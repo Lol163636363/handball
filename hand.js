@@ -1,3 +1,4 @@
+
 export default {
   async fetch(request) {
     const urlSeniors = "https://www.ffhandball.fr/competitions/saison-2026-2027-22/departemental/excellence-masculine-32375/poule-192676";
@@ -72,7 +73,7 @@ export default {
         try {
           collect(JSON.parse(nextData[1]));
         } catch (_) {
-          
+          // Le format actuel est essayé ci-dessous.
         }
       }
 
@@ -218,6 +219,27 @@ export default {
           }
         }
 
+        // La fédération n'affiche qu'une journée à la fois : si la journée
+        // affichée n'a pas de match terminé, on regarde les journées
+        // précédentes pour retrouver le dernier résultat (2 max, pour
+        // éviter de déclencher le WAF de la fédération).
+        if (!dernier && metadata.selectedJournee) {
+          for (let offset = 1; offset <= 2 && !dernier; offset++) {
+            const numeroPrecedent = metadata.selectedJournee - offset;
+            if (numeroPrecedent < 1) break;
+            try {
+              const prevHtml = await fetchCompetitionHtml(`${url}/journee-${numeroPrecedent}`);
+              dernier = getMatchObjects(prevHtml)
+                .map((match) => toMatchCard(match, leagueName))
+                .filter((match) => (match.equipeLocale + ' ' + match.equipeVisiteur).toUpperCase().includes('CERIZAY'))
+                .filter((match) => match.estTermine)
+                .sort((a, b) => b.sortDate - a.sortDate)[0];
+            } catch (_) {
+              // Journée précédente inaccessible : on garde le secours.
+            }
+          }
+        }
+
         return {
           dernier: dernier ? cardWithoutSortDate(dernier) : fallbackDernier,
           prochain: prochain ? cardWithoutSortDate(prochain) : fallbackProchain
@@ -229,14 +251,14 @@ export default {
 
     const fallbackSeniors = {
       league: "Excellence Masculine",
-      equipeLocale: "CERIZAY COC 1",
-      score1: "17",
-      score2: "35",
-      equipeVisiteur: "COURLAY 2",
-      date: "11 Octobre 2026",
-      heure: "16H00",
+      equipeLocale: "HANDBALL MOTHAIS 4",
+      score1: "28",
+      score2: "33",
+      equipeVisiteur: "CERIZAY COC 1",
+      date: "5 Décembre 2026",
+      heure: "21H00",
       estTermine: true,
-      domicile: true
+      domicile: false
     };
 
     const fallbackU18 = {
@@ -254,6 +276,60 @@ export default {
     // Les journées précédentes sont conservées localement : la page FFHandball
     // ne renvoie qu'une journée par requête et plusieurs appels déclenchent son WAF.
     const historiquesSeniors = [
+      {
+        journee: 9,
+        equipeLocale: "HANDBALL MOTHAIS 4",
+        score1: "28",
+        score2: "33",
+        equipeVisiteur: "CERIZAY COC 1",
+        date: "5 Décembre 2026",
+        heure: "21H00"
+      },
+      {
+        journee: 8,
+        equipeLocale: "CERIZAY COC 1",
+        score1: "32",
+        score2: "38",
+        equipeVisiteur: "ENTENTE CHAURAY LA CRECHE HANDBALL 2",
+        date: "28 Novembre 2026",
+        heure: "18H00"
+      },
+      {
+        journee: 7,
+        equipeLocale: "SAINT MAIXENT HBCSM 1",
+        score1: "36",
+        score2: "29",
+        equipeVisiteur: "CERIZAY COC 1",
+        date: "14 Novembre 2026",
+        heure: "19H00"
+      },
+      {
+        journee: 6,
+        equipeLocale: "CERIZAY COC 1",
+        score1: "18",
+        score2: "31",
+        equipeVisiteur: "S.C. PARTHENAY HANDBALL 2",
+        date: "7 Novembre 2026",
+        heure: "18H00"
+      },
+      {
+        journee: 5,
+        equipeLocale: "MAULEON 1",
+        score1: "34",
+        score2: "17",
+        equipeVisiteur: "CERIZAY COC 1",
+        date: "31 Octobre 2026",
+        heure: "21H00"
+      },
+      {
+        journee: 4,
+        equipeLocale: "CERIZAY COC 1",
+        score1: "17",
+        score2: "35",
+        equipeVisiteur: "COURLAY 2",
+        date: "11 Octobre 2026",
+        heure: "16H00"
+      },
       {
         journee: 3,
         equipeLocale: "THOUARS UST HB 2",
@@ -317,14 +393,14 @@ export default {
     const fallbackProchains = [
       {
         league: "Excellence Masculine",
-        equipeLocale: "MAULEON 1",
+        equipeLocale: "CERIZAY COC 1",
         score1: "-",
         score2: "-",
-        equipeVisiteur: "CERIZAY COC 1",
-        date: "31 Octobre 2026",
-        heure: "21H00",
+        equipeVisiteur: "AVENIR HBC BRIOUX 2",
+        date: "12 Décembre 2026",
+        heure: "18H00",
         estTermine: false,
-        domicile: false
+        domicile: true
       },
       {
         league: "U18 Masculins",
@@ -348,6 +424,44 @@ export default {
     const u18 = donneesU18.dernier;
     const prochainsMatchs = [donneesSeniors.prochain, donneesU18.prochain];
 
+    // Dates affichées en français ("5 Décembre 2026") : new Date() ne les
+    // comprend pas, on les convertit pour trier du plus récent au plus ancien.
+    const MOIS_FR = { janvier: 0, 'février': 1, fevrier: 1, mars: 2, avril: 3, mai: 4, juin: 5, juillet: 6, 'août': 7, aout: 7, septembre: 8, octobre: 9, novembre: 10, 'décembre': 11, decembre: 11 };
+    const parseDateFr = (value) => {
+      if (!value) return 0;
+      const direct = new Date(value);
+      if (!Number.isNaN(direct.getTime())) return direct.getTime();
+      const m = String(value).trim().match(/^(\d{1,2})\s+([A-Za-zéû]+)\s+(\d{4})$/);
+      if (!m) return 0;
+      const mois = MOIS_FR[m[2].toLowerCase()];
+      return mois === undefined ? 0 : new Date(Number(m[3]), mois, Number(m[1])).getTime();
+    };
+
+    // Historique complet : résultats locaux + dernier match récupéré en
+    // direct (sans doublon), triés du plus récent au plus ancien.
+    const buildFullHistory = (statiques, dernierLive) => {
+      const liste = [...statiques];
+      if (dernierLive && dernierLive.estTermine) {
+        const existe = liste.some((h) =>
+          h.equipeLocale.toUpperCase() === String(dernierLive.equipeLocale).toUpperCase()
+          && h.equipeVisiteur.toUpperCase() === String(dernierLive.equipeVisiteur).toUpperCase()
+          && h.date === dernierLive.date
+          && String(h.score1) === String(dernierLive.score1)
+          && String(h.score2) === String(dernierLive.score2));
+        if (!existe) {
+          liste.push({
+            equipeLocale: dernierLive.equipeLocale,
+            score1: dernierLive.score1,
+            score2: dernierLive.score2,
+            equipeVisiteur: dernierLive.equipeVisiteur,
+            date: dernierLive.date,
+            heure: dernierLive.heure
+          });
+        }
+      }
+      return liste.sort((a, b) => parseDateFr(b.date) - parseDateFr(a.date));
+    };
+
     const buildCard = (m) => `
       <article class="match-card">
           <div class="match-header">
@@ -368,21 +482,28 @@ export default {
           </div>
       </article>`;
 
-    const buildHistory = (matches) => `
-      <section class="match-history" aria-label="Résultats précédents">
-          <h3>Résultats précédents</h3>
-          <ol class="history-list">
-              ${matches.map((m) => `
+    const buildHistory = (matches) => {
+      const tries = [...matches].sort((a, b) => parseDateFr(b.date) - parseDateFr(a.date));
+      const [premier, ...suite] = tries;
+      const item = (m) => `
                 <li class="history-item">
-                    <div class="history-meta">Journée ${m.journee} · ${m.date}${m.heure ? ` · ${m.heure}` : ''}</div>
+                    <div class="history-meta">${m.journee ? `Journée ${m.journee} · ` : ''}${m.date}${m.heure ? ` · ${m.heure}` : ''}</div>
                     <div class="history-result">
                         <span class="history-team">${m.equipeLocale}</span>
                         <strong class="history-score">${m.score1}&nbsp;&ndash;&nbsp;${m.score2}</strong>
                         <span class="history-team">${m.equipeVisiteur}</span>
                     </div>
-                </li>`).join('')}
-          </ol>
+                </li>`;
+      return `
+      <section class="match-history" aria-label="Résultats précédents">
+          <h3>Résultats précédents</h3>
+          <ol class="history-list">${premier ? item(premier) : ''}</ol>
+          ${suite.length ? `<details class="history-details">
+              <summary>Voir tous les résultats (${suite.length} ${suite.length > 1 ? 'autres' : 'autre'})</summary>
+              <ol class="history-list">${suite.map(item).join('')}</ol>
+          </details>` : ''}
       </section>`;
+    };
 
     const htmlPage = `<!DOCTYPE html>
 <html lang="fr" class="scroll-smooth">
@@ -463,6 +584,10 @@ export default {
         .history-team { color: var(--text-primary); font-family: var(--font-display); font-size: 0.85rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .history-team:last-child { text-align: right; }
         .history-score { color: var(--brand-blue); font-family: var(--font-display); font-size: 1rem; white-space: nowrap; }
+        .history-details { margin-top: 10px; }
+        .history-details summary { cursor: pointer; background: var(--surface-color); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 16px; font-family: var(--font-display); font-size: 0.85rem; font-weight: 700; color: var(--brand-blue); list-style-position: inside; }
+        .history-details summary:hover { border-color: var(--brand-blue); }
+        .history-details .history-list { margin-top: 10px; }
 
         /* TEAMS GRID */
         .teams-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; }
@@ -556,7 +681,7 @@ export default {
                     <p class="section-subtitle">Dernier résultat enregistré</p>
                 </div>
                 ${buildCard(seniors)}
-                ${buildHistory(historiquesSeniors)}
+                ${buildHistory(buildFullHistory(historiquesSeniors, seniors))}
             </div>
         </section>
 
@@ -568,7 +693,7 @@ export default {
                     <p class="section-subtitle">Dernier résultat enregistré</p>
                 </div>
                 ${buildCard(u18)}
-                ${buildHistory(historiquesU18)}
+                ${buildHistory(buildFullHistory(historiquesU18, u18))}
             </div>
         </section>
 
